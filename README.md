@@ -2,12 +2,12 @@
 
 A production-style proof-of-concept answering *"Is this person dead or not?"* in sub-100ms, built with:
 
-- **Backend:** C# / **.NET 11** Minimal APIs + Dapper + `HybridCache` (L1 in-memory + L2 Redis) + per-IP sliding-window rate limiting (`AddRateLimiter` + `UseForwardedHeaders`)
-- **Background Death Sync:** Single-replica `DeathSyncWorker` (`IHostedService`) running a tiered daily sync (`sitelinks >= 10` every 24h, continuous long-tail scan between cycles) at 50 QIDs every 2s via `idx_people_alive_sitelinks`, with `Retry-After` backoff, Wikidata `P570` lookup, PostgreSQL updates, and targeted `HybridCache` invalidation
+- **Backend:** Go **1.24** (`net/http`) + `pgx/v5` + L1 in-memory / L2 Redis hybrid cache (`singleflight`) + per-IP sliding-window rate limiting (`X-Forwarded-For`)
+- **Background Death Sync:** Single-replica `DeathSyncWorker` goroutine running a tiered daily sync (`sitelinks >= 10` every 24h, continuous long-tail scan between cycles) at 50 QIDs every 2s via `idx_people_alive_sitelinks`, with `Retry-After` backoff, Wikidata `P570` lookup, PostgreSQL updates, and targeted hybrid-cache invalidation
 - **Database:** PostgreSQL 17 Primary + Streaming Read Replica in Docker Compose (and Azure Database for PostgreSQL Flexible Server in Azure), bulk-migrated via `COPY` from a 2.29M-row Wikidata SQLite database with B-tree + bounded `pg_trgm` fuzzy-search indexes
 - **Frontend:** React + TypeScript + Vite SPA (search with *"Did you mean...?"* disambiguation, Recent Deaths, In Memory ±2 days, and About This Site)
-- **Observability:** OpenTelemetry metrics (`/metrics`), Prometheus scraping, and a pre-provisioned Grafana dashboard (Docker Compose `:3000` and `k8s/observability/`)
-- **Load Balancing, Orchestration & IaC:** NGINX Load Balancer (`docker-compose`), Kubernetes (`k8s/` with HPA), Terraform for Azure AKS (`infra/terraform/`), xUnit unit tests, `k6` load/spike simulator, and GitHub Actions PR gate
+- **Observability:** Prometheus metrics (`/metrics`), Prometheus scraping, and a pre-provisioned Grafana dashboard (Docker Compose `:3000` and `k8s/observability/`)
+- **Load Balancing, Orchestration & IaC:** NGINX Load Balancer (`docker-compose`), Kubernetes (`k8s/` with HPA), Terraform for Azure AKS (`infra/terraform/`), Go unit tests, `k6` load/spike simulator, and GitHub Actions PR gate
 
 ### Architecture Overview
 
@@ -15,9 +15,9 @@ A production-style proof-of-concept answering *"Is this person dead or not?"* in
 flowchart LR
     Client["Browser / k6"] --> Ingress["NGINX LB / AKS Ingress"]
     Ingress -->|"/"| Web["React SPA (NGINX Pods)"]
-    Ingress -->|"/api/*"| API["C# .NET 11 Minimal APIs (HPA 2-6 Pods)"]
+    Ingress -->|"/api/*"| API["Go 1.24 HTTP API (HPA 2-6 Pods)"]
     API -->|"L1 + L2 Cache"| Redis["Redis / Azure Managed Redis"]
-    API -->|"Dapper Read Queries"| PG["PostgreSQL Read Replica / Azure PG"]
+    API -->|"pgx Read Queries"| PG["PostgreSQL Read Replica / Azure PG"]
     Worker["DeathSyncWorker (1 Replica)"] -->|"Batch P570 (50 QIDs)"| Wikidata["Wikidata API"]
     Worker -->|"Write Updates"| PGPrimary["PostgreSQL Primary"]
     Worker -->|"Targeted Invalidation"| Redis
@@ -89,9 +89,9 @@ By default, [migrate_sqlite_to_pg.py](data/migrate_sqlite_to_pg.py) reads `./wik
 
 ## 3. Running Unit & Load Tests
 
-With Docker (no local .NET SDK required):
+With Docker (no local Go toolchain required):
 ```bash
-docker run --rm -v "$(pwd):/src" -w /src mcr.microsoft.com/dotnet/sdk:11.0 dotnet test
+docker run --rm -v "$(pwd)/src/Api:/src" -w /src golang:1.24-alpine go test -v ./...
 ```
 
 For **`k6` load & spike testing**, rate-limiting details, and Azure AKS benchmark results, see [tests/README.md](tests/README.md).

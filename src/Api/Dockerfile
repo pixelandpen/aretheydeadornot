@@ -1,21 +1,17 @@
-FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build
+FROM golang:1.24-alpine AS build
 WORKDIR /src
 
-COPY src/Core/Core.csproj src/Core/
-COPY src/Infrastructure/Infrastructure.csproj src/Infrastructure/
-COPY src/Api/Api.csproj src/Api/
-RUN dotnet restore src/Api/Api.csproj
+COPY src/Api/go.mod src/Api/go.sum* ./
+RUN go mod download
 
-COPY src/Core/ src/Core/
-COPY src/Infrastructure/ src/Infrastructure/
-COPY src/Api/ src/Api/
-RUN dotnet publish src/Api/Api.csproj -c Release -o /app/publish --no-restore
+COPY src/Api/ ./
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/aretheydeadornot-api ./cmd/api
 
-FROM mcr.microsoft.com/dotnet/aspnet:11.0-alpine AS runtime
+FROM alpine:3.21 AS runtime
+RUN apk add --no-cache ca-certificates tzdata && adduser -D -u 10001 app
 WORKDIR /app
-EXPOSE 8080
-ENV ASPNETCORE_URLS=http://+:8080
 
-COPY --from=build /app/publish .
+COPY --from=build /out/aretheydeadornot-api /app/aretheydeadornot-api
+EXPOSE 8080
 USER app
-ENTRYPOINT ["dotnet", "AreTheyDeadOrNot.Api.dll"]
+ENTRYPOINT ["/app/aretheydeadornot-api"]

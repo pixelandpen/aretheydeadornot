@@ -7,17 +7,20 @@ on:
     branches: [main]
 
 jobs:
-  dotnet-test:
-    name: .NET Build & xUnit Tests
+  go-test:
+    name: Go Build & Unit Tests
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: src/Api
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-go@v5
         with:
-          dotnet-version: '11.0.x'
-      - run: dotnet restore AreTheyDeadOrNot.sln
-      - run: dotnet build AreTheyDeadOrNot.sln --configuration Release --no-restore
-      - run: dotnet test AreTheyDeadOrNot.sln --configuration Release --no-build --verbosity normal
+          go-version: '1.24'
+          cache-dependency-path: src/Api/go.sum
+      - run: go test -race -v ./...
+      - run: go build ./cmd/api
 
   web-build:
     name: React Typecheck & Build
