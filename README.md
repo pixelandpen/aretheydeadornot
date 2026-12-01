@@ -66,12 +66,14 @@ By default, [migrate_sqlite_to_pg.py](data/migrate_sqlite_to_pg.py) reads `./wik
 
 ## 2. Quickstart (Local Docker Compose)
 
-1. **Start the infrastructure, load balancer, API replicas, and React UI:**
+> **Note when switching backend branches:** Always include `--build` when switching between the C#/.NET, Go (`backend/golang`), and Java (`backend/java`) branches so Docker rebuilds the `api-1` and `api-2` images from the active branch.
+
+1. **Start the infrastructure, load balancer, Java API replicas, and React UI:**
    ```bash
    docker compose up -d --build
    ```
 
-2. **Migrate your Wikidata SQLite database into PostgreSQL Primary** (streams ~2.29M people + ~2.58M occupations via `COPY` and builds indexes; takes ~1–2 minutes):
+2. **Migrate your Wikidata SQLite database into PostgreSQL Primary** (streams ~2.29M people + ~2.58M occupations via `COPY` and builds indexes; takes ~1–2 minutes; skip if your Docker volume already contains the data):
    ```bash
    docker compose --profile etl run --rm etl
    ```
@@ -82,12 +84,64 @@ By default, [migrate_sqlite_to_pg.py](data/migrate_sqlite_to_pg.py) reads `./wik
    - Recent Deaths: `http://localhost:8080/api/v1/recent-deaths`
    - In Memory (±2 days): `http://localhost:8080/api/v1/in-memory`
    - Health Readiness: `http://localhost:8080/health/ready`
+   - Prometheus Metrics: `http://localhost:8080/metrics` (directly on API containers `:8080/metrics`)
    - Grafana Dashboard: http://localhost:3000 (`admin`/`admin` or anonymous viewer)
    - Prometheus: http://localhost:9090
+
+### Running the Java Backend Locally (Without Docker for the API)
+
+If you have **Java 21 (JDK 21)** and **Maven 3.9+** installed and want fast local iteration against the Docker Compose PostgreSQL and Redis containers:
+
+1. **Start only PostgreSQL and Redis:**
+   ```bash
+   docker compose up -d postgres-primary postgres-replica redis
+   ```
+
+2. **Run the Spring Boot API server on `:8080`:**
+   ```bash
+   cd src/Api
+   ConnectionStrings__PostgresReadReplica="Host=localhost;Port=5433;Database=celebrities;Username=postgres;Password=postgres_password" \
+   ConnectionStrings__PostgresPrimary="Host=localhost;Port=5432;Database=celebrities;Username=postgres;Password=postgres_password" \
+   ConnectionStrings__Redis="localhost:6379" \
+   mvn spring-boot:run
+   ```
+   *(Or build and run the executable JAR directly: `mvn package -DskipTests && java -jar target/aretheydeadornot-api-1.0.0.jar`. Standard URI formats such as `POSTGRES_READ_REPLICA=postgresql://...` / `jdbc:postgresql://...` and `REDIS_CONNECTION=redis://localhost:6379` are also supported.)*
+
+3. **Optionally start the React Vite dev server** (proxies `/api/*` to `http://localhost:8080`):
+   ```bash
+   cd src/Web
+   npm install
+   npm run dev
+   ```
+   Open http://localhost:5173.
+
+### Backend Configuration (Environment Variables)
+
+The Java backend accepts the exact same environment variables as the original .NET backend so `docker-compose.yml` and `k8s/` manifests work without modification:
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `PORT` | `8080` | HTTP listen port (`server.port`) |
+| `ConnectionStrings__PostgresReadReplica` (or `POSTGRES_READ_REPLICA`) | `Host=localhost;Port=5433;...` | Read replica DSN (Npgsql `Key=Value;...`, `postgresql://`, or `jdbc:postgresql://`) |
+| `ConnectionStrings__PostgresPrimary` (or `POSTGRES_PRIMARY`) | Read replica value | Primary DB DSN for `DeathSyncWorker` writes |
+| `ConnectionStrings__Redis` (or `REDIS_CONNECTION`) | *(empty — L1 only)* | Redis connection (`host:port`, `redis://`, or StackExchange.Redis `host:port,password=...,ssl=True`) |
+| `RateLimiting__PermitLimit` | `20` | Max requests per IP per window on `/api/v1/*` |
+| `RateLimiting__WindowSeconds` | `10` | Sliding rate-limit window duration in seconds |
+| `DeathSync__Enabled` | `false` | Set `true` to enable the background Wikidata P570 virtual-thread sync worker |
+| `DeathSync__BatchSize` | `50` | QIDs per Wikidata batch (`1..50`) |
+| `DeathSync__IntervalSeconds` | `2` | Delay between sync batches (`1..3600`) |
+| `DeathSync__PriorityMinSitelinks` | `10` | Sitelinks threshold for the daily priority tier |
+| `DeathSync__PriorityRefreshHours` | `24` | Hours between priority-tier refreshes (`1..168`) |
 
 ---
 
 ## 3. Running Unit & Load Tests
+
+With a local JDK 21 + Maven 3.9+ installation:
+```bash
+cd src/Api
+mvn test
+```
 
 With Docker (no local JDK/Maven required):
 ```bash
@@ -214,6 +268,6 @@ kubectl apply -k k8s/overlays/local
 2. In GitHub **Settings → Branches → Add branch protection rule** for `main`:
    - Enable **Require a pull request before merging**.
    - Enable **Require status checks to pass before merging** and select:
-     - `.NET Build & xUnit Tests`
+     - `Java Maven Build & JUnit Tests`
      - `React Typecheck & Build`
      - `Terraform Fmt & Validate`
