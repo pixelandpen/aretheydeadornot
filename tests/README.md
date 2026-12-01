@@ -1,23 +1,30 @@
 # Testing & Load Simulation
 
-This directory contains:
-1. **xUnit Unit Tests** ([`Core.UnitTests`](Core.UnitTests/)) — fast, isolated tests for domain logic.
-2. **k6 Load & Spike Simulator** ([`load/load_test.js`](load/load_test.js)) — realistic mixed-traffic load tests for latency, cache hit behavior, and rate-limiting verification.
+This directory contains the **`k6` Load & Spike Simulator** ([`load/load_test.js`](load/load_test.js)) for realistic mixed-traffic load tests, cache hit behavior, and rate-limiting verification. Backend Go unit tests live alongside each package under [`src/Api/internal`](../src/Api/internal/).
 
 ---
 
-## 1. Running Unit Tests (xUnit)
+## 1. Running Unit Tests (Go `testing`)
 
-With Docker (no local .NET SDK required):
+With a local Go 1.24+ toolchain:
 ```bash
-docker run --rm -v "$(pwd):/src" -w /src mcr.microsoft.com/dotnet/sdk:11.0 dotnet test
+cd src/Api
+go test -race -v ./...
+```
+
+With Docker (no local Go toolchain required):
+```bash
+docker run --rm -v "$(pwd)/src/Api:/src" -w /src golang:1.24-alpine go test -v ./...
 ```
 
 Covered areas:
-- `NameNormalizerTests`: trimming, whitespace collapsing, accent/diacritic folding, case folding.
-- `DisambiguationServiceTests`: `sitelinks` ranking and *"Did you mean...?"* threshold selection.
-- `InMemoryWindowCalculatorTests`: `MM * 100 + DD` anniversary key generation across month, year-end, and leap-year boundaries.
-- `PersonRecordTests`: `IsDead` status and age calculation.
+- `internal/service/name_normalizer_test.go`: trimming, whitespace collapsing, accent/diacritic folding, case folding.
+- `internal/service/disambiguation_test.go`: `sitelinks` ranking and *"Did you mean...?"* threshold selection.
+- `internal/service/in_memory_test.go`: `MM * 100 + DD` anniversary key generation across month, year-end, and leap-year boundaries.
+- `internal/service/wikidata_parser_test.go`: Wikidata `P570` day-precision extraction and low-precision filtering.
+- `internal/models/models_test.go`: `IsDead` status and age calculation.
+- `internal/config/config_test.go`: Npgsql PostgreSQL and StackExchange.Redis connection string parsing.
+- `internal/httpapi/handler_test.go`: API response contracts, `X-Query-Time-Ms`, per-IP `429` rate limiting with `Retry-After`, health probes, and Prometheus `/metrics` series.
 
 ---
 
@@ -57,16 +64,16 @@ Initial load testing showed that while cached queries ran in **`0 ms`** server t
 
 To protect the database and keep p95 latency under 100ms, two layers were added:
 
-1. **Per-IP Sliding-Window Rate Limiter ([`src/Api/Program.cs`](../src/Api/Program.cs) & [`src/Api/appsettings.json`](../src/Api/appsettings.json)):**
-   - Uses `UseForwardedHeaders()` (`X-Forwarded-For` / `X-Forwarded-Proto`) so rate limiting keys on the real client IP behind NGINX / `ingress-nginx`.
-   - Applies ASP.NET Core's `AddRateLimiter` (`"api-per-ip"` sliding-window policy: `PermitLimit: 20` requests per `WindowSeconds: 10` per pod, `QueueLimit: 0`) to `/api/v1/*`.
-   - Leaves `/health/live` and `/health/ready` unthrottled so Kubernetes probes are never rejected.
+1. **Per-IP Sliding-Window Rate Limiter ([`src/Api/internal/httpapi/ratelimit.go`](../src/Api/internal/httpapi/ratelimit.go) & [`src/Api/internal/httpapi/handler.go`](../src/Api/internal/httpapi/handler.go)):**
+   - Extracts client IP from `X-Forwarded-For` / `X-Real-IP` so rate limiting keys on the real client IP behind NGINX / `ingress-nginx`.
+   - Applies a 5-segment per-IP sliding-window limiter (`RateLimiting__PermitLimit=20` requests per `RateLimiting__WindowSeconds=10` per pod) to `/api/v1/*`.
+   - Leaves `/health/live`, `/health/ready`, and `/metrics` unthrottled so Kubernetes probes and Prometheus scrapes are never rejected.
    - Rejected requests receive `HTTP 429 Too Many Requests` with a `Retry-After` header and JSON error payload.
 
-2. **Bounded Fuzzy Fallback ([`src/Infrastructure/Repositories/PostgresPersonRepository.cs`](../src/Infrastructure/Repositories/PostgresPersonRepository.cs)):**
-   - Skips `pg_trgm` fallback for queries shorter than 3 characters.
+2. **Bounded Fuzzy Fallback ([`src/Api/internal/repository/postgres.go`](../src/Api/internal/repository/postgres.go)):**
+   - Skips `pg_trgm` fallback for queries shorter than 3 runes.
    - Runs fuzzy fallback inside a scoped transaction with `SET LOCAL pg_trgm.similarity_threshold = 0.55` and `SET LOCAL statement_timeout = '1500ms'`.
-   - Catches `PostgresErrorCodes.QueryCanceled` (`57014`) and gracefully returns an empty result instead of `HTTP 500`.
+   - Catches PostgreSQL SQLSTATE `57014` (`query_canceled`) and gracefully returns an empty result instead of `HTTP 500`.
 
 ---
 
