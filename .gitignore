@@ -6,10 +6,33 @@ obj/
 .vs/
 TestResults/
 
+# Java / Maven / Gradle
+target/
+build/
+.gradle/
+*.jar
+*.war
+*.ear
+*.class
+hs_err_pid*
+
+# Go
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.*
+aretheydeadornot-api
+vendor/
+
 # Node / React
 node_modules/
 dist/
 .vite/
+*.tsbuildinfo
 
 # Terraform
 .terraform/

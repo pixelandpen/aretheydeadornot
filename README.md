@@ -2,12 +2,12 @@
 
 A production-style proof-of-concept answering *"Is this person dead or not?"* in sub-100ms, built with:
 
-- **Backend:** C# / **.NET 11** Minimal APIs + Dapper + `HybridCache` (L1 in-memory + L2 Redis) + per-IP sliding-window rate limiting (`AddRateLimiter` + `UseForwardedHeaders`)
-- **Background Death Sync:** Single-replica `DeathSyncWorker` (`IHostedService`) running a tiered daily sync (`sitelinks >= 10` every 24h, continuous long-tail scan between cycles) at 50 QIDs every 2s via `idx_people_alive_sitelinks`, with `Retry-After` backoff, Wikidata `P570` lookup, PostgreSQL updates, and targeted `HybridCache` invalidation
+- **Backend:** Go **1.24** (`net/http`) + `pgx/v5` + L1 in-memory / L2 Redis hybrid cache (`singleflight`) + per-IP sliding-window rate limiting (`X-Forwarded-For`)
+- **Background Death Sync:** Single-replica `DeathSyncWorker` goroutine running a tiered daily sync (`sitelinks >= 10` every 24h, continuous long-tail scan between cycles) at 50 QIDs every 2s via `idx_people_alive_sitelinks`, with `Retry-After` backoff, Wikidata `P570` lookup, PostgreSQL updates, and targeted hybrid-cache invalidation
 - **Database:** PostgreSQL 17 Primary + Streaming Read Replica in Docker Compose (and Azure Database for PostgreSQL Flexible Server in Azure), bulk-migrated via `COPY` from a 2.29M-row Wikidata SQLite database with B-tree + bounded `pg_trgm` fuzzy-search indexes
 - **Frontend:** React + TypeScript + Vite SPA (search with *"Did you mean...?"* disambiguation, Recent Deaths, In Memory ±2 days, and About This Site)
-- **Observability:** OpenTelemetry metrics (`/metrics`), Prometheus scraping, and a pre-provisioned Grafana dashboard (Docker Compose `:3000` and `k8s/observability/`)
-- **Load Balancing, Orchestration & IaC:** NGINX Load Balancer (`docker-compose`), Kubernetes (`k8s/` with HPA), Terraform for Azure AKS (`infra/terraform/`), xUnit unit tests, `k6` load/spike simulator, and GitHub Actions PR gate
+- **Observability:** Prometheus metrics (`/metrics`), Prometheus scraping, and a pre-provisioned Grafana dashboard (Docker Compose `:3000` and `k8s/observability/`)
+- **Load Balancing, Orchestration & IaC:** NGINX Load Balancer (`docker-compose`), Kubernetes (`k8s/` with HPA), Terraform for Azure AKS (`infra/terraform/`), Go unit tests, `k6` load/spike simulator, and GitHub Actions PR gate
 
 ### Architecture Overview
 
@@ -15,9 +15,9 @@ A production-style proof-of-concept answering *"Is this person dead or not?"* in
 flowchart LR
     Client["Browser / k6"] --> Ingress["NGINX LB / AKS Ingress"]
     Ingress -->|"/"| Web["React SPA (NGINX Pods)"]
-    Ingress -->|"/api/*"| API["C# .NET 11 Minimal APIs (HPA 2-6 Pods)"]
+    Ingress -->|"/api/*"| API["Go 1.24 HTTP API (HPA 2-6 Pods)"]
     API -->|"L1 + L2 Cache"| Redis["Redis / Azure Managed Redis"]
-    API -->|"Dapper Read Queries"| PG["PostgreSQL Read Replica / Azure PG"]
+    API -->|"pgx Read Queries"| PG["PostgreSQL Read Replica / Azure PG"]
     Worker["DeathSyncWorker (1 Replica)"] -->|"Batch P570 (50 QIDs)"| Wikidata["Wikidata API"]
     Worker -->|"Write Updates"| PGPrimary["PostgreSQL Primary"]
     Worker -->|"Targeted Invalidation"| Redis
@@ -66,12 +66,14 @@ By default, [migrate_sqlite_to_pg.py](data/migrate_sqlite_to_pg.py) reads `./wik
 
 ## 2. Quickstart (Local Docker Compose)
 
-1. **Start the infrastructure, load balancer, API replicas, and React UI:**
+> **Note when switching backend branches:** Always include `--build` when switching between the C#/.NET, Go (`backend/golang`), and Java (`backend/java`) branches so Docker rebuilds the `api-1` and `api-2` images from the active branch.
+
+1. **Start the infrastructure, load balancer, Go API replicas, and React UI:**
    ```bash
    docker compose up -d --build
    ```
 
-2. **Migrate your Wikidata SQLite database into PostgreSQL Primary** (streams ~2.29M people + ~2.58M occupations via `COPY` and builds indexes; takes ~1–2 minutes):
+2. **Migrate your Wikidata SQLite database into PostgreSQL Primary** (streams ~2.29M people + ~2.58M occupations via `COPY` and builds indexes; takes ~1–2 minutes; skip if your Docker volume already contains the data):
    ```bash
    docker compose --profile etl run --rm etl
    ```
@@ -82,16 +84,68 @@ By default, [migrate_sqlite_to_pg.py](data/migrate_sqlite_to_pg.py) reads `./wik
    - Recent Deaths: `http://localhost:8080/api/v1/recent-deaths`
    - In Memory (±2 days): `http://localhost:8080/api/v1/in-memory`
    - Health Readiness: `http://localhost:8080/health/ready`
+   - Prometheus Metrics: `http://localhost:8080/metrics` (directly on API containers `:8080/metrics`)
    - Grafana Dashboard: http://localhost:3000 (`admin`/`admin` or anonymous viewer)
    - Prometheus: http://localhost:9090
+
+### Running the Go Backend Locally (Without Docker for the API)
+
+If you have **Go 1.24+** installed and want fast local iteration against the Docker Compose PostgreSQL and Redis containers:
+
+1. **Start only PostgreSQL and Redis:**
+   ```bash
+   docker compose up -d postgres-primary postgres-replica redis
+   ```
+
+2. **Run the Go API server on `:8080`:**
+   ```bash
+   cd src/Api
+   ConnectionStrings__PostgresReadReplica="Host=localhost;Port=5433;Database=celebrities;Username=postgres;Password=postgres_password" \
+   ConnectionStrings__PostgresPrimary="Host=localhost;Port=5432;Database=celebrities;Username=postgres;Password=postgres_password" \
+   ConnectionStrings__Redis="localhost:6379" \
+   go run ./cmd/api
+   ```
+   *(Standard URI connection strings such as `POSTGRES_READ_REPLICA=postgresql://postgres:postgres_password@localhost:5433/celebrities` and `REDIS_CONNECTION=redis://localhost:6379` are also supported.)*
+
+3. **Optionally start the React Vite dev server** (proxies `/api/*` to `http://localhost:8080`):
+   ```bash
+   cd src/Web
+   npm install
+   npm run dev
+   ```
+   Open http://localhost:5173.
+
+### Backend Configuration (Environment Variables)
+
+The Go backend accepts the exact same environment variables as the original .NET backend so `docker-compose.yml` and `k8s/` manifests work without modification:
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `PORT` | `8080` | HTTP listen port |
+| `ConnectionStrings__PostgresReadReplica` (or `POSTGRES_READ_REPLICA`) | `Host=localhost;Port=5433;...` | Read replica DSN (Npgsql `Key=Value;...` or `postgresql://` URI) |
+| `ConnectionStrings__PostgresPrimary` (or `POSTGRES_PRIMARY`) | Read replica value | Primary DB DSN for `DeathSyncWorker` writes |
+| `ConnectionStrings__Redis` (or `REDIS_CONNECTION`) | *(empty — L1 only)* | Redis connection (`host:port`, `redis://`, or StackExchange.Redis `host:port,password=...,ssl=True`) |
+| `RateLimiting__PermitLimit` | `20` | Max requests per IP per window on `/api/v1/*` |
+| `RateLimiting__WindowSeconds` | `10` | Sliding rate-limit window duration in seconds |
+| `DeathSync__Enabled` | `false` | Set `true` to enable the background Wikidata P570 sync goroutine |
+| `DeathSync__BatchSize` | `50` | QIDs per Wikidata batch (`1..50`) |
+| `DeathSync__IntervalSeconds` | `2` | Delay between sync batches (`1..3600`) |
+| `DeathSync__PriorityMinSitelinks` | `10` | Sitelinks threshold for the daily priority tier |
+| `DeathSync__PriorityRefreshHours` | `24` | Hours between priority-tier refreshes (`1..168`) |
 
 ---
 
 ## 3. Running Unit & Load Tests
 
-With Docker (no local .NET SDK required):
+With a local Go 1.24+ toolchain:
 ```bash
-docker run --rm -v "$(pwd):/src" -w /src mcr.microsoft.com/dotnet/sdk:11.0 dotnet test
+cd src/Api
+go test -race -v ./...
+```
+
+With Docker (no local Go toolchain required):
+```bash
+docker run --rm -v "$(pwd)/src/Api:/src" -w /src golang:1.24-alpine go test -v ./...
 ```
 
 For **`k6` load & spike testing**, rate-limiting details, and Azure AKS benchmark results, see [tests/README.md](tests/README.md).
@@ -214,6 +268,6 @@ kubectl apply -k k8s/overlays/local
 2. In GitHub **Settings → Branches → Add branch protection rule** for `main`:
    - Enable **Require a pull request before merging**.
    - Enable **Require status checks to pass before merging** and select:
-     - `.NET Build & xUnit Tests`
+     - `Go Build & Unit Tests`
      - `React Typecheck & Build`
      - `Terraform Fmt & Validate`
