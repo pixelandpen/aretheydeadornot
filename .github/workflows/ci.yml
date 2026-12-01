@@ -4,11 +4,46 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main]
+    branches: [main, backend/golang, backend/java]
 
 jobs:
+  detect-backend:
+    name: Detect Backend Stack
+    runs-on: ubuntu-latest
+    outputs:
+      backend: ${{ steps.detect.outputs.backend }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: detect
+        run: |
+          if [ -f "AreTheyDeadOrNot.sln" ]; then
+            echo "backend=dotnet" >> "$GITHUB_OUTPUT"
+          elif [ -f "src/Api/go.mod" ]; then
+            echo "backend=go" >> "$GITHUB_OUTPUT"
+          elif [ -f "src/Api/pom.xml" ]; then
+            echo "backend=java" >> "$GITHUB_OUTPUT"
+          else
+            echo "backend=unknown" >> "$GITHUB_OUTPUT"
+          fi
+
+  dotnet-test:
+    name: .NET Build & xUnit Tests
+    needs: detect-backend
+    if: needs.detect-backend.outputs.backend == 'dotnet'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+      - run: dotnet restore AreTheyDeadOrNot.sln
+      - run: dotnet build AreTheyDeadOrNot.sln --configuration Release --no-restore
+      - run: dotnet test AreTheyDeadOrNot.sln --configuration Release --no-build --verbosity normal
+
   go-test:
     name: Go Build & Unit Tests
+    needs: detect-backend
+    if: needs.detect-backend.outputs.backend == 'go'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -21,6 +56,23 @@ jobs:
           cache-dependency-path: src/Api/go.sum
       - run: go test -race -v ./...
       - run: go build ./cmd/api
+
+  java-test:
+    name: Java Maven Build & JUnit Tests
+    needs: detect-backend
+    if: needs.detect-backend.outputs.backend == 'java'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: src/Api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - run: mvn -B test package -DskipTests=false
 
   web-build:
     name: React Typecheck & Build
