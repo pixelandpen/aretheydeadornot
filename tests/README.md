@@ -1,23 +1,30 @@
 # Testing & Load Simulation
 
-This directory contains:
-1. **xUnit Unit Tests** ([`Core.UnitTests`](Core.UnitTests/)) — fast, isolated tests for domain logic.
-2. **k6 Load & Spike Simulator** ([`load/load_test.js`](load/load_test.js)) — realistic mixed-traffic load tests for latency, cache hit behavior, and rate-limiting verification.
+This directory contains the **`k6` Load & Spike Simulator** ([`load/load_test.js`](load/load_test.js)) for realistic mixed-traffic load tests, cache hit behavior, and rate-limiting verification. Backend JUnit 5 unit tests live under [`src/Api/src/test/java/com/aretheydeadornot/api`](../src/Api/src/test/java/com/aretheydeadornot/api/).
 
 ---
 
-## 1. Running Unit Tests (xUnit)
+## 1. Running Unit Tests (JUnit 5)
 
-With Docker (no local .NET SDK required):
+With a local JDK 21 + Maven 3.9+ installation:
 ```bash
-docker run --rm -v "$(pwd):/src" -w /src mcr.microsoft.com/dotnet/sdk:11.0 dotnet test
+cd src/Api
+mvn test
+```
+
+With Docker (no local JDK/Maven required):
+```bash
+docker run --rm -v "$(pwd)/src/Api:/src" -w /src maven:3.9-eclipse-temurin-21-alpine mvn test
 ```
 
 Covered areas:
-- `NameNormalizerTests`: trimming, whitespace collapsing, accent/diacritic folding, case folding.
-- `DisambiguationServiceTests`: `sitelinks` ranking and *"Did you mean...?"* threshold selection.
-- `InMemoryWindowCalculatorTests`: `MM * 100 + DD` anniversary key generation across month, year-end, and leap-year boundaries.
-- `PersonRecordTests`: `IsDead` status and age calculation.
+- `NameNormalizerTest`: trimming, whitespace collapsing, accent/diacritic folding, case folding.
+- `DisambiguationServiceTest`: `sitelinks` ranking and *"Did you mean...?"* threshold selection.
+- `InMemoryWindowCalculatorTest`: `MM * 100 + DD` anniversary key generation across month, year-end, and leap-year boundaries.
+- `WikidataDeathParserTest`: Wikidata `P570` day-precision extraction and low-precision filtering.
+- `PersonRecordTest`: `isDead` status and age calculation.
+- `ConnectionStringParserTest`: Npgsql PostgreSQL and StackExchange.Redis connection string parsing.
+- `ApiControllerTest`: API response contracts, `X-Query-Time-Ms`, per-IP `429` rate limiting with `Retry-After`, health probes, and Prometheus `/metrics` series.
 
 ---
 
@@ -57,16 +64,16 @@ Initial load testing showed that while cached queries ran in **`0 ms`** server t
 
 To protect the database and keep p95 latency under 100ms, two layers were added:
 
-1. **Per-IP Sliding-Window Rate Limiter ([`src/Api/Program.cs`](../src/Api/Program.cs) & [`src/Api/appsettings.json`](../src/Api/appsettings.json)):**
-   - Uses `UseForwardedHeaders()` (`X-Forwarded-For` / `X-Forwarded-Proto`) so rate limiting keys on the real client IP behind NGINX / `ingress-nginx`.
-   - Applies ASP.NET Core's `AddRateLimiter` (`"api-per-ip"` sliding-window policy: `PermitLimit: 20` requests per `WindowSeconds: 10` per pod, `QueueLimit: 0`) to `/api/v1/*`.
-   - Leaves `/health/live` and `/health/ready` unthrottled so Kubernetes probes are never rejected.
+1. **Per-IP Sliding-Window Rate Limiter ([`src/Api/src/main/java/com/aretheydeadornot/api/web/PerIpRateLimiter.java`](../src/Api/src/main/java/com/aretheydeadornot/api/web/PerIpRateLimiter.java) & [`RateLimitFilter.java`](../src/Api/src/main/java/com/aretheydeadornot/api/web/RateLimitFilter.java)):**
+   - Extracts client IP from `X-Forwarded-For` / `X-Real-IP` so rate limiting keys on the real client IP behind NGINX / `ingress-nginx`.
+   - Applies a 5-segment per-IP sliding-window limiter (`RateLimiting__PermitLimit=20` requests per `RateLimiting__WindowSeconds=10` per pod) to `/api/v1/*`.
+   - Leaves `/health/live`, `/health/ready`, and `/metrics` unthrottled so Kubernetes probes and Prometheus scrapes are never rejected.
    - Rejected requests receive `HTTP 429 Too Many Requests` with a `Retry-After` header and JSON error payload.
 
-2. **Bounded Fuzzy Fallback ([`src/Infrastructure/Repositories/PostgresPersonRepository.cs`](../src/Infrastructure/Repositories/PostgresPersonRepository.cs)):**
-   - Skips `pg_trgm` fallback for queries shorter than 3 characters.
+2. **Bounded Fuzzy Fallback ([`src/Api/src/main/java/com/aretheydeadornot/api/repository/PostgresPersonRepository.java`](../src/Api/src/main/java/com/aretheydeadornot/api/repository/PostgresPersonRepository.java)):**
+   - Skips `pg_trgm` fallback for queries shorter than 3 code points.
    - Runs fuzzy fallback inside a scoped transaction with `SET LOCAL pg_trgm.similarity_threshold = 0.55` and `SET LOCAL statement_timeout = '1500ms'`.
-   - Catches `PostgresErrorCodes.QueryCanceled` (`57014`) and gracefully returns an empty result instead of `HTTP 500`.
+   - Catches PostgreSQL SQLSTATE `57014` (`query_canceled`) and gracefully returns an empty result instead of `HTTP 500`.
 
 ---
 
