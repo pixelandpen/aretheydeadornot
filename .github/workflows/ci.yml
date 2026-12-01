@@ -7,17 +7,20 @@ on:
     branches: [main]
 
 jobs:
-  dotnet-test:
-    name: .NET Build & xUnit Tests
+  java-test:
+    name: Java Maven Build & JUnit Tests
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: src/Api
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-java@v4
         with:
-          dotnet-version: '11.0.x'
-      - run: dotnet restore AreTheyDeadOrNot.sln
-      - run: dotnet build AreTheyDeadOrNot.sln --configuration Release --no-restore
-      - run: dotnet test AreTheyDeadOrNot.sln --configuration Release --no-build --verbosity normal
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - run: mvn -B test package -DskipTests=false
 
   web-build:
     name: React Typecheck & Build

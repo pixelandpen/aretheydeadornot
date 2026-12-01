@@ -1,21 +1,17 @@
-FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build
+FROM maven:3.9-eclipse-temurin-21-alpine AS build
 WORKDIR /src
 
-COPY src/Core/Core.csproj src/Core/
-COPY src/Infrastructure/Infrastructure.csproj src/Infrastructure/
-COPY src/Api/Api.csproj src/Api/
-RUN dotnet restore src/Api/Api.csproj
+COPY src/Api/pom.xml ./pom.xml
+RUN mvn -B -q dependency:go-offline
 
-COPY src/Core/ src/Core/
-COPY src/Infrastructure/ src/Infrastructure/
-COPY src/Api/ src/Api/
-RUN dotnet publish src/Api/Api.csproj -c Release -o /app/publish --no-restore
+COPY src/Api/src ./src
+RUN mvn -B -q package -DskipTests
 
-FROM mcr.microsoft.com/dotnet/aspnet:11.0-alpine AS runtime
+FROM eclipse-temurin:21-jre-alpine AS runtime
+RUN adduser -D -u 10001 app
 WORKDIR /app
-EXPOSE 8080
-ENV ASPNETCORE_URLS=http://+:8080
 
-COPY --from=build /app/publish .
+COPY --from=build /src/target/aretheydeadornot-api-*.jar /app/app.jar
+EXPOSE 8080
 USER app
-ENTRYPOINT ["dotnet", "AreTheyDeadOrNot.Api.dll"]
+ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75.0", "-jar", "/app/app.jar"]
