@@ -1,6 +1,7 @@
 services:
   postgres-primary:
     image: postgres:17-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres_password
@@ -31,6 +32,7 @@ services:
 
   postgres-replica:
     image: postgres:17-alpine
+    restart: unless-stopped
     depends_on:
       postgres-primary:
         condition: service_healthy
@@ -59,6 +61,7 @@ services:
 
   redis:
     image: redis:7-alpine
+    restart: unless-stopped
     ports:
       - "6379:6379"
     healthcheck:
@@ -85,6 +88,7 @@ services:
     build:
       context: .
       dockerfile: src/Api/Dockerfile
+    restart: unless-stopped
     depends_on:
       postgres-replica:
         condition: service_healthy
@@ -105,6 +109,7 @@ services:
     build:
       context: .
       dockerfile: src/Api/Dockerfile
+    restart: unless-stopped
     depends_on:
       postgres-replica:
         condition: service_healthy
@@ -125,9 +130,11 @@ services:
     build:
       context: ./src/Web
       dockerfile: Dockerfile
+    restart: unless-stopped
 
   lb:
     image: nginx:1.27-alpine
+    restart: unless-stopped
     depends_on:
       - api-1
       - api-2
@@ -139,6 +146,7 @@ services:
 
   prometheus:
     image: prom/prometheus:v3.2.1
+    restart: unless-stopped
     depends_on:
       - api-1
       - api-2
@@ -149,6 +157,7 @@ services:
 
   grafana:
     image: grafana/grafana:11.5.2
+    restart: unless-stopped
     depends_on:
       - prometheus
     environment:
